@@ -2,6 +2,8 @@ name: Deploy to Google Play
 
 on:
   push:
+    branches:
+      - 'release/closed-test'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -90,7 +92,7 @@ jobs:
         env:
           PACKAGE_NAME: com.powernews.app.power_news_app
           AAB_PATH: build/app/outputs/bundle/release/app-release.aab
-          TRACK_NAME: ${{ inputs.track || 'internal' }}
+          TRACK_NAME: ${{ inputs.track || (github.ref == 'refs/heads/release/closed-test' && 'alpha' || 'internal') }}
         run: |
           npm install --no-save googleapis
           node -e '
