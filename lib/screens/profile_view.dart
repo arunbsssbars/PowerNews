@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../config/app_config.dart';
 import '../main.dart';
@@ -1215,6 +1216,78 @@ class _ProfileViewState extends State<ProfileView> {
             ),
             trailing: const Icon(Icons.chevron_right_rounded, size: 20),
             onTap: _launchPrivacyPolicy,
+          ),
+          Divider(height: 1, color: borderColor),
+          ListTile(
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.delete_sweep_outlined, color: Color(0xFFEF4444), size: 20),
+            ),
+            title: Text(
+              'Data Deletion Policy',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+            ),
+            subtitle: Text(
+              'View account & data deletion instructions',
+              style: TextStyle(fontSize: 12, color: textSecondary),
+            ),
+            trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+            onTap: () => launchUrl(
+              Uri.parse('https://powernews-app-2026.web.app/data-deletion.html'),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
+          Divider(height: 1, color: borderColor),
+          ListTile(
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.email_outlined, color: Color(0xFF0EA5E9), size: 20),
+            ),
+            title: Text(
+              'Contact & Data Deletion Support',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+            ),
+            subtitle: Text(
+              'arnikastudios.dev@gmail.com',
+              style: TextStyle(fontSize: 12, color: textSecondary),
+            ),
+            trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+            onTap: () => launchUrl(
+              Uri.parse('mailto:arnikastudios.dev@gmail.com?subject=PowerNews%20Support'),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
+          Divider(height: 1, color: borderColor),
+          ListTile(
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.phone_outlined, color: Color(0xFF10B981), size: 20),
+            ),
+            title: Text(
+              'Developer Helpline',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+            ),
+            subtitle: Text(
+              '+91 9456441099',
+              style: TextStyle(fontSize: 12, color: textSecondary),
+            ),
+            trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+            onTap: () => launchUrl(
+              Uri.parse('tel:+919456441099'),
+              mode: LaunchMode.externalApplication,
+            ),
           ),
           if (user != null) ...[
             Divider(height: 1, color: borderColor),

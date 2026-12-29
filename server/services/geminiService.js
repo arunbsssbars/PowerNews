@@ -36,51 +36,63 @@ if (apiKey) {
 
 // In-memory RAM cache for 0ms API response times
 let aiSummaryCache = {};
+let hydrationPromise = null;
 
-// Asynchronously synchronize with Cloud Firestore on startup
-setImmediate(async () => {
-  try {
-    const cloudData = await loadAllSummariesFromFirestore();
-    const summaryMap = cloudData.summaryMap || cloudData;
-    const cloudArticles = cloudData.articles || [];
-    const cloudCount = Object.keys(summaryMap).filter(k => k !== 'summaryMap' && k !== 'articles').length;
-    if (cloudCount > 0) {
-      let merged = 0;
-      let rejected = 0;
-      for (const [id, summary] of Object.entries(summaryMap)) {
-        if (id !== 'summaryMap' && id !== 'articles' && !aiSummaryCache[id]) {
-          const matchingArticle = cloudArticles.find(a => a.id === id);
-          const title = matchingArticle ? matchingArticle.title : '';
-          if (isAuthenticAiSummary(title, summary)) {
-            aiSummaryCache[id] = summary;
-            merged++;
-          } else {
-            rejected++;
+/**
+ * Ensures Cloud Firestore summaries & articles are loaded into RAM at most once per cold boot.
+ * Safe to await from request handlers so cold-started Cloud Functions serve cached Firestore articles in <1s.
+ */
+function ensureInitialHydration() {
+  if (hydrationPromise) return hydrationPromise;
+  hydrationPromise = (async () => {
+    try {
+      const cloudData = await loadAllSummariesFromFirestore();
+      const summaryMap = cloudData.summaryMap || cloudData;
+      const cloudArticles = cloudData.articles || [];
+      const cloudCount = Object.keys(summaryMap).filter(k => k !== 'summaryMap' && k !== 'articles').length;
+      if (cloudCount > 0) {
+        let merged = 0;
+        let rejected = 0;
+        for (const [id, summary] of Object.entries(summaryMap)) {
+          if (id !== 'summaryMap' && id !== 'articles' && !aiSummaryCache[id]) {
+            const matchingArticle = cloudArticles.find(a => a.id === id);
+            const title = matchingArticle ? matchingArticle.title : '';
+            if (isAuthenticAiSummary(title, summary)) {
+              aiSummaryCache[id] = summary;
+              merged++;
+            } else {
+              rejected++;
+            }
           }
         }
-      }
-      if (merged > 0) {
-        console.log(`[Firestore Sync] Loaded and merged ${merged} authentic AI summaries from Cloud Firestore into RAM (${rejected} invalid/pseudo-summaries filtered out).`);
-      }
-    }
-    if (cloudArticles.length > 0) {
-      // Also ensure articles loaded from cloud have isAiGenerated set strictly
-      for (const ca of cloudArticles) {
-        if (ca && ca.id) {
-          const hasAuthentic = isAuthenticAiSummary(ca.title, aiSummaryCache[ca.id] || ca.summary);
-          ca.isAiGenerated = hasAuthentic;
-          ca.isAiSummary = hasAuthentic;
-          if (hasAuthentic && aiSummaryCache[ca.id]) {
-            ca.summary = aiSummaryCache[ca.id];
-          }
+        if (merged > 0) {
+          console.log(`[Firestore Sync] Loaded and merged ${merged} authentic AI summaries from Cloud Firestore into RAM (${rejected} invalid/pseudo-summaries filtered out).`);
         }
       }
-      articleStore.mergeArticles(cloudArticles);
-      console.log(`[Firestore Sync] Hydrated articleStore with ${cloudArticles.length} complete articles from Cloud Firestore.`);
+      if (cloudArticles.length > 0) {
+        for (const ca of cloudArticles) {
+          if (ca && ca.id) {
+            const hasAuthentic = isAuthenticAiSummary(ca.title, aiSummaryCache[ca.id] || ca.summary);
+            ca.isAiGenerated = hasAuthentic;
+            ca.isAiSummary = hasAuthentic;
+            if (hasAuthentic && aiSummaryCache[ca.id]) {
+              ca.summary = aiSummaryCache[ca.id];
+            }
+          }
+        }
+        articleStore.mergeArticles(cloudArticles);
+        console.log(`[Firestore Sync] Hydrated articleStore with ${cloudArticles.length} complete articles from Cloud Firestore.`);
+      }
+    } catch (err) {
+      console.warn('[Firestore Sync] Async sync warning:', err.message);
     }
-  } catch (err) {
-    console.warn('[Firestore Sync] Async sync warning:', err.message);
-  }
+  })();
+  return hydrationPromise;
+}
+
+// Kick off background hydration immediately on module load
+setImmediate(() => {
+  ensureInitialHydration();
 });
 
 
@@ -126,7 +138,7 @@ function findSimilarCachedSummary(targetTitle, targetPlayer, targetState, cached
  */
 async function generateGeminiPowerSummary(articleId, title, snippet, category, player, state, discom, url, cachedArticles = [], articleData = null) {
   // Reject short or low-quality cached stubs (< 90 characters)
-  if (articleId && aiSummaryCache[articleId] && aiSummaryCache[articleId].length >= 90) {
+  if (articleId && aiSummaryCache[articleId] && isAuthenticAiSummary(title, aiSummaryCache[articleId])) {
     return aiSummaryCache[articleId];
   }
   const cleanTitle = cleanHeadline(title);
@@ -250,7 +262,7 @@ ${sourceTextForAi.slice(0, 4000)}
 """`;
 
     const envModel = process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.trim() : null;
-    const defaultModels = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite'];
+    const defaultModels = ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite'];
     const modelsToTry = envModel
       ? [envModel, ...defaultModels].filter((v, i, a) => a.indexOf(v) === i)
       : defaultModels;
@@ -827,6 +839,7 @@ module.exports = {
   ai,
   aiSummaryCache,
   geminiCoolingDownUntil,
+  ensureInitialHydration,
   pruneAiSummaryCache,
   getLatestSummary,
   findSimilarCachedSummary,

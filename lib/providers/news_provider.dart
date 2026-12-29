@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/news_article.dart';
@@ -17,13 +18,15 @@ enum FeedSortOrder {
 }
 
 class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
-  final ApiService _apiService = ApiService();
+  final ApiService _apiService;
   final BookmarkService _bookmarkService = BookmarkService();
   final CacheService _cacheService = CacheService();
   final DatabaseService _dbService = DatabaseService();
   final LocationService _locationService = LocationService();
   Timer? _warmupTimer;
   Timer? _autoRefreshTimer;
+  Future<void>? _inFlightFetch;
+  bool _isDisposed = false;
 
   static const String _prefGuideKey = 'has_seen_swipe_guide_v2';
   static const String _prefCustomFiltersKey = 'custom_power_filters_v1';
@@ -69,6 +72,9 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
   final Set<String> _readArticleIds = {};
   final Set<String> _newArticleIds = {};
   final List<NewsArticle> _notificationArticles = [];
+  final Set<String> _summarizingArticleIds = {};
+  final Set<String> _attemptedSummaryIds = {};
+  final Map<String, String> _resolvedSummaryMap = {};
 
   VoidCallback? onScrollToTopRequested;
 
@@ -226,7 +232,7 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
       _activeCustomFilter != null ||
       _personaOnlyFilter;
 
-  NewsProvider() {
+  NewsProvider({ApiService? apiService}) : _apiService = apiService ?? ApiService() {
     WidgetsBinding.instance.addObserver(this);
     init();
   }
@@ -331,22 +337,31 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // On first launch or empty cache, fetch immediately so user sees loader then news
-    if (_articles.isEmpty) {
+    final hadCachedOnInit = _articles.isNotEmpty;
+    if (!hadCachedOnInit) {
       fetchNews();
     }
 
     // 2. Smoothly warmup background network tasks after UI is painted
-    _warmupBackgroundServices();
+    _warmupBackgroundServices(skipImmediateFetch: !hadCachedOnInit);
   }
 
-  void _warmupBackgroundServices() {
+  void _warmupBackgroundServices({bool skipImmediateFetch = false}) {
     _warmupTimer?.cancel();
     _warmupTimer = Timer(const Duration(milliseconds: 200), () async {
       try {
         _cacheService.pruneExpiredCache();
         await _apiService.checkAndSelectHost();
-        // Fetch fresh breaking news FIRST so UI immediately updates with today's articles
-        await fetchNews(isRefresh: _articles.isNotEmpty);
+        if (skipImmediateFetch) {
+          // Wait for initial fetchNews() kicked off in init(); retry once only if still empty
+          await (_inFlightFetch ?? Future.value());
+          if (_articles.isEmpty) {
+            await fetchNews();
+          }
+        } else {
+          // Fetch fresh breaking news FIRST so UI immediately updates with today's articles
+          await fetchNews(isRefresh: _articles.isNotEmpty);
+        }
         autoDetectLocation();
         await fetchMetadata();
         await fetchMorningDigest();
@@ -385,7 +400,7 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
                 !_readArticleIds.contains(a.id)) {
               _seenArticleIds.add(a.id);
               // Only alert if the article has an authentic AI summary and was published recently
-              if (a.publishedAt.isAfter(cutoffRecent) && a.summary.length >= 50) {
+              if (a.publishedAt.isAfter(cutoffRecent) && a.hasAuthenticAiSummary) {
                 _newArticleIds.add(a.id);
                 if (!_notificationArticles.any((n) => n.id == a.id)) {
                   _notificationArticles.insert(0, a);
@@ -476,7 +491,14 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   @override
+  void notifyListeners() {
+    if (_isDisposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _isDisposed = true;
     _warmupTimer?.cancel();
     _autoRefreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -807,53 +829,107 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
     onScrollToTopRequested?.call();
   }
 
+  bool isSummarizingArticle(String id) => _summarizingArticleIds.contains(id);
+  bool hasAttemptedSummary(String id) => _attemptedSummaryIds.contains(id);
+
+  NewsArticle resolveArticle(NewsArticle article) {
+    final override = _resolvedSummaryMap[article.id];
+    if (override != null && override.isNotEmpty) {
+      return article.copyWith(summary: override, isAiGenerated: true);
+    }
+    return article;
+  }
+
+  bool shouldTriggerAiSummary(NewsArticle article) {
+    if (article.id.isEmpty) return false;
+    if (_summarizingArticleIds.contains(article.id) || _attemptedSummaryIds.contains(article.id)) {
+      return false;
+    }
+    final resolved = resolveArticle(article);
+    return !resolved.hasAuthenticAiSummary ||
+        NewsArticle.isSummaryPlaceholder(resolved.summary, title: resolved.title);
+  }
+
+  Future<void> ensureArticleAiSummary(NewsArticle article, {bool forceRetry = false}) async {
+    final resolved = resolveArticle(article);
+    if (resolved.id.isEmpty) return;
+    if (!forceRetry && !shouldTriggerAiSummary(resolved)) return;
+    if (_summarizingArticleIds.contains(resolved.id)) return;
+
+    _summarizingArticleIds.add(resolved.id);
+    _attemptedSummaryIds.add(resolved.id);
+    notifyListeners();
+
+    try {
+      String? candidate = await _apiService.fetchArticleAiSummary(
+        id: resolved.id,
+        title: resolved.title,
+        snippet: NewsArticle.isSummaryPlaceholder(resolved.summary, title: resolved.title)
+            ? null
+            : resolved.summary,
+        category: resolved.primaryCategory,
+        player: resolved.player,
+        state: resolved.state,
+        discom: resolved.discom,
+        url: resolved.url,
+      );
+
+      if (candidate == null ||
+          NewsArticle.isSummaryPlaceholder(candidate, title: resolved.title)) {
+        // Fallback: scrape publisher directly from client and re-summarize
+        final scraped = await _apiService.fetchArticleFullContent(resolved.url, resolved.id);
+        final scrapedText = (scraped?['fullText'] ?? scraped?['summary'] ?? '').trim();
+        if (scrapedText.length >= 60) {
+          final fromScraped = await _apiService.fetchArticleAiSummary(
+            id: resolved.id,
+            title: resolved.title,
+            snippet: scrapedText.length > 1200 ? scrapedText.substring(0, 1200) : scrapedText,
+            category: resolved.primaryCategory,
+            player: resolved.player,
+            state: resolved.state,
+            discom: resolved.discom,
+            url: resolved.url,
+          );
+          if (fromScraped != null &&
+              !NewsArticle.isSummaryPlaceholder(fromScraped, title: resolved.title)) {
+            candidate = fromScraped;
+          } else {
+            final cleanFallback = NewsArticle.cleanHtmlAndEntities(scraped?['summary'] ?? '');
+            if (!NewsArticle.isSummaryPlaceholder(cleanFallback, title: resolved.title)) {
+              candidate = cleanFallback;
+            }
+          }
+        }
+      }
+
+      if (candidate != null &&
+          !NewsArticle.isSummaryPlaceholder(candidate, title: resolved.title)) {
+        updateArticleSummary(resolved.id, candidate);
+      }
+    } catch (e) {
+      debugPrint('[NewsProvider] On-demand summary generation failed: $e');
+    } finally {
+      _summarizingArticleIds.remove(resolved.id);
+      notifyListeners();
+    }
+  }
+
+  void _replaceSummaryInList(List<NewsArticle> list, String articleId, String summary) {
+    final idx = list.indexWhere((a) => a.id == articleId);
+    if (idx != -1) {
+      list[idx] = list[idx].copyWith(summary: summary, isAiGenerated: true);
+    }
+  }
+
   void updateArticleSummary(String articleId, String newSummary) {
     final trimmed = newSummary.trim();
     if (trimmed.isEmpty) return;
 
-    final artIdx = _articles.indexWhere((a) => a.id == articleId);
-    if (artIdx != -1) {
-      final old = _articles[artIdx];
-      _articles[artIdx] = NewsArticle(
-        id: old.id,
-        title: old.title,
-        summary: trimmed,
-        url: old.url,
-        source: old.source,
-        publishedAt: old.publishedAt,
-        categories: old.categories,
-        player: old.player,
-        city: old.city,
-        state: old.state,
-        discom: old.discom,
-        fullText: old.fullText,
-        sources: old.sources,
-        sourceLinks: old.sourceLinks,
-        coverageCount: old.coverageCount,
-      );
-    }
-
-    final fullIdx = _cachedFullList.indexWhere((a) => a.id == articleId);
-    if (fullIdx != -1) {
-      final old = _cachedFullList[fullIdx];
-      _cachedFullList[fullIdx] = NewsArticle(
-        id: old.id,
-        title: old.title,
-        summary: trimmed,
-        url: old.url,
-        source: old.source,
-        publishedAt: old.publishedAt,
-        categories: old.categories,
-        player: old.player,
-        city: old.city,
-        state: old.state,
-        discom: old.discom,
-        fullText: old.fullText,
-        sources: old.sources,
-        sourceLinks: old.sourceLinks,
-        coverageCount: old.coverageCount,
-      );
-    }
+    _resolvedSummaryMap[articleId] = trimmed;
+    _replaceSummaryInList(_articles, articleId, trimmed);
+    _replaceSummaryInList(_cachedFullList, articleId, trimmed);
+    _replaceSummaryInList(_notificationArticles, articleId, trimmed);
+    _replaceSummaryInList(_bookmarks, articleId, trimmed);
 
     _dbService.updateArticleSummary(articleId, trimmed);
     notifyListeners();
@@ -1087,12 +1163,13 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_isRetrying) return;
     _isRetrying = true;
     _errorMessage = null;
+    _isLoading = _articles.isEmpty;
     notifyListeners();
 
     try {
       debugPrint('[NewsProvider] Retrying host handshake and reconnecting...');
       await _apiService.checkAndSelectHost();
-      await fetchNews(isRefresh: true);
+      await fetchNews(isRefresh: false);
     } catch (e) {
       debugPrint('[NewsProvider] Retry connection failed: $e');
     } finally {
@@ -1101,7 +1178,20 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> fetchNews({bool isRefresh = false}) async {
+  Future<void> fetchNews({bool isRefresh = false}) {
+    if (_inFlightFetch != null) {
+      return _inFlightFetch!;
+    }
+    final future = _performFetchNews(isRefresh: isRefresh);
+    _inFlightFetch = future.whenComplete(() {
+      if (identical(_inFlightFetch, future)) {
+        _inFlightFetch = null;
+      }
+    });
+    return _inFlightFetch!;
+  }
+
+  Future<void> _performFetchNews({bool isRefresh = false}) async {
     if (isRefresh) {
       _isRefreshing = true;
       notifyListeners();
@@ -1121,17 +1211,33 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     try {
-      final news = await _apiService.getNews(
-        category: _selectedCategory == 'All' ? null : _selectedCategory,
-        player: (_selectedPlayer == 'All' || _selectedPlayer == 'All Players') ? null : _selectedPlayer,
-        state: _selectedState == 'All States' ? null : _selectedState,
-        city: _selectedCity == 'All Cities' ? null : _selectedCity,
-        discom: _selectedDiscom == 'All DISCOMs' ? null : _selectedDiscom,
-        search: _searchQuery.isEmpty ? null : _searchQuery,
-        sort: _sortOrder == FeedSortOrder.earliestFirst ? 'earliest' : 'latest',
-        page: _currentPage,
-        limit: _pageSize,
-      );
+      Future<List<NewsArticle>> loadPage1() => _apiService.getNews(
+            category: _selectedCategory == 'All' ? null : _selectedCategory,
+            player: (_selectedPlayer == 'All' || _selectedPlayer == 'All Players') ? null : _selectedPlayer,
+            state: _selectedState == 'All States' ? null : _selectedState,
+            city: _selectedCity == 'All Cities' ? null : _selectedCity,
+            discom: _selectedDiscom == 'All DISCOMs' ? null : _selectedDiscom,
+            search: _searchQuery.isEmpty ? null : _searchQuery,
+            sort: _sortOrder == FeedSortOrder.earliestFirst ? 'earliest' : 'latest',
+            page: _currentPage,
+            limit: _pageSize,
+          );
+
+      List<NewsArticle> news;
+      try {
+        news = await loadPage1();
+      } catch (firstErr) {
+        if (_articles.isEmpty && !_isDisposed) {
+          // One fast automatic retry for Cloud Function cold-boot wakeup
+          await Future.delayed(const Duration(milliseconds: 900));
+          if (_isDisposed) return;
+          await _apiService.checkAndSelectHost();
+          if (_isDisposed) return;
+          news = await loadPage1();
+        } else {
+          rethrow;
+        }
+      }
 
       // Hydrate incoming articles with previously cached image URLs and fullText if incoming has null
       final allCachedBefore = await _cacheService.getCachedArticles();
@@ -1267,7 +1373,7 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
         _errorMessage = null;
       } else {
         _errorMessage = hasInternet
-            ? 'Connecting to power news network...'
+            ? 'PowerNews server is waking up or temporarily busy. Tap Retry Connection.'
             : 'No internet connection. Tap retry to reconnect.';
       }
 
@@ -1279,6 +1385,10 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> _checkHasInternet() async {
+    if (kIsWeb) {
+      // dart:io InternetAddress.lookup is unsupported on Web; probe active API host instead.
+      return await _apiService.checkAndSelectHost();
+    }
     try {
       final result = await InternetAddress.lookup('dns.google').timeout(const Duration(seconds: 3));
       return result.isNotEmpty && result[0].rawAddress.isNotEmpty;
@@ -1385,7 +1495,11 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> loadBookmarks() async {
-    _bookmarks = await _bookmarkService.getBookmarks();
+    try {
+      _bookmarks = await _bookmarkService.getBookmarks();
+    } catch (e) {
+      debugPrint('[NewsProvider] Error loading bookmarks: $e');
+    }
     notifyListeners();
   }
 
@@ -1395,7 +1509,20 @@ class NewsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> toggleBookmark(NewsArticle article) async {
-    await _bookmarkService.toggleBookmark(article);
-    await loadBookmarks();
+    final wasBookmarked = isBookmarked(article.id);
+    if (wasBookmarked) {
+      _bookmarks.removeWhere((a) => a.id == article.id);
+    } else if (article.id.isNotEmpty) {
+      _bookmarks.insert(0, article);
+    }
+    notifyListeners();
+
+    try {
+      await _bookmarkService.toggleBookmark(article);
+      _bookmarks = await _bookmarkService.getBookmarks();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[NewsProvider] Error toggling bookmark: $e');
+    }
   }
 }

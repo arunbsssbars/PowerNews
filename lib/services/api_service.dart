@@ -110,7 +110,7 @@ class ApiService {
     for (final host in hostsToTry) {
       try {
         final uri = Uri.parse('$host${ApiConstants.newsEndpoint}').replace(queryParameters: queryParams);
-        const timeoutSec = 12;
+        const timeoutSec = 18;
         final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: timeoutSec));
 
         if (response.statusCode == 200) {

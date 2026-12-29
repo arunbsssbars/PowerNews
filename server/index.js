@@ -453,7 +453,12 @@ const syncFeedsScheduled = onSchedule({
 }, async (event) => {
   console.log('[Cloud Scheduler] 🕒 Starting scheduled feed synchronization...');
   try {
-    const updated = await syncFeeds(articleStore.getArticles(), articleStore);
+    const { ensureInitialHydration } = require('./services/geminiService');
+    await ensureInitialHydration();
+    const updated = await syncFeeds(articleStore.getArticles(), articleStore, {
+      skipPrewarm: true,
+      geminiTimeoutMs: 18000,
+    });
     articleStore.setArticles(updated);
     console.log(`[Cloud Scheduler] ✅ Sync complete: ${updated.length} articles active.`);
   } catch (err) {

@@ -48,96 +48,100 @@ class BookmarksView extends StatelessWidget {
       );
     }
 
-    final int count = provider.bookmarks.length;
+    final bookmarks = provider.bookmarks;
+    final int count = bookmarks.length;
 
-    return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF161B22) : Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark ? const Color(0xFF263040) : const Color(0xFFE2E8F0),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF161B22) : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isDark ? const Color(0xFF263040) : const Color(0xFFE2E8F0),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFBBF24).withValues(alpha: isDark ? 0.22 : 0.12),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Icon(
+                    Icons.bookmark_rounded,
+                    size: 18,
+                    color: Color(0xFFFBBF24),
+                  ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFBBF24).withValues(alpha: isDark ? 0.22 : 0.12),
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: const Icon(
-                      Icons.bookmark_rounded,
-                      size: 18,
-                      color: Color(0xFFFBBF24),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Saved Grid Intelligence',
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.2,
-                          ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Saved Grid Intelligence',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
                         ),
-                        Text(
-                          'Permanently retained offline • Safe from purge',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w500,
-                            color: isDark ? const Color(0xFF9DA7B3) : const Color(0xFF64748B),
-                          ),
+                      ),
+                      Text(
+                        'Permanently retained offline • Safe from purge',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                          color: isDark ? const Color(0xFF9DA7B3) : const Color(0xFF64748B),
                         ),
-                      ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD97706).withValues(alpha: isDark ? 0.22 : 0.12),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: const Color(0xFFD97706).withValues(alpha: isDark ? 0.4 : 0.25),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFD97706).withValues(alpha: isDark ? 0.22 : 0.12),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: const Color(0xFFD97706).withValues(alpha: isDark ? 0.4 : 0.25),
-                      ),
-                    ),
-                    child: Text(
-                      '$count ${count == 1 ? 'Article' : 'Articles'}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFFD97706),
-                      ),
+                  child: Text(
+                    '$count ${count == 1 ? 'Article' : 'Articles'}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFFD97706),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
-        SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) {
-              final article = provider.bookmarks[index];
-              return ExecutiveCardView(article: article, currentIndex: index, totalCount: provider.bookmarks.length);
+        Expanded(
+          child: PageView.builder(
+            scrollDirection: Axis.vertical,
+            physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+            itemCount: count,
+            itemBuilder: (context, index) {
+              return ExecutiveCardView(
+                article: bookmarks[index],
+                currentIndex: index,
+                totalCount: count,
+              );
             },
-            childCount: provider.bookmarks.length,
           ),
-        ),
-        const SliverToBoxAdapter(
-          child: SizedBox(height: 16),
         ),
       ],
     );

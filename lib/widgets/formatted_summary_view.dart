@@ -13,6 +13,9 @@ class FormattedSummaryView extends StatelessWidget {
   final double lineHeight;
   final bool isScrollable;
   final VoidCallback? onReadMore;
+  final bool isGeneratingSummary;
+  final bool summaryAttempted;
+  final VoidCallback? onRetrySummary;
 
   const FormattedSummaryView({
     super.key,
@@ -27,6 +30,9 @@ class FormattedSummaryView extends StatelessWidget {
     this.lineHeight = 1.54,
     this.isScrollable = false,
     this.onReadMore,
+    this.isGeneratingSummary = false,
+    this.summaryAttempted = false,
+    this.onRetrySummary,
   });
 
   // Highlights quantitative power sector metrics (MW, GW, kV, Capex, Tariffs, etc.)
@@ -90,14 +96,7 @@ class FormattedSummaryView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cleanSummary = NewsArticle.cleanHtmlAndEntities(summary);
-    final normSummary = cleanSummary.trim().toLowerCase();
-    final normTitle = (title ?? '').trim().toLowerCase();
-    final isHeadlineDuplicate = normSummary.isEmpty ||
-        (normTitle.isNotEmpty &&
-            (normSummary == normTitle ||
-                normSummary.startsWith(normTitle) && (normSummary.length - normTitle.length < 50) ||
-                normTitle.startsWith(normSummary))) ||
-        cleanSummary.length < 45;
+    final isHeadlineDuplicate = NewsArticle.isSummaryPlaceholder(summary, title: title);
 
     final textColor = isDark ? const Color(0xFFE6EDF3) : const Color(0xFF1E293B);
     final highlightColor = isDark ? const Color(0xFF38BDF8) : const Color(0xFF1D4ED8);
@@ -116,6 +115,16 @@ class FormattedSummaryView extends StatelessWidget {
     );
 
     if (cleanSummary.isEmpty || isHeadlineDuplicate) {
+      final accentColor = isDark ? const Color(0xFF38BDF8) : const Color(0xFF2563EB);
+      final String headerLabel = isGeneratingSummary
+          ? 'GENERATING EXECUTIVE BRIEF'
+          : (summaryAttempted ? 'PUBLISHER DISPATCH AVAILABLE' : 'EXECUTIVE INTELLIGENCE IN PROCESS');
+      final String bodyMessage = isGeneratingSummary
+          ? 'Synthesizing a structured 50-word power sector intelligence brief for this dispatch...'
+          : (summaryAttempted
+              ? 'An automated executive brief could not be extracted from this publisher right now. Read the live dispatch directly or retry.'
+              : 'A structured 50-word power sector intelligence brief is being generated for this update. Read the full live dispatch directly via the publisher button above.');
+
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -132,26 +141,33 @@ class FormattedSummaryView extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 13,
-                  color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF2563EB),
-                ),
+                if (isGeneratingSummary)
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: accentColor),
+                  )
+                else
+                  Icon(Icons.auto_awesome_rounded, size: 13, color: accentColor),
                 const SizedBox(width: 6),
-                Text(
-                  'EXECUTIVE INTELLIGENCE IN PROCESS',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.3,
-                    color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF2563EB),
+                Expanded(
+                  child: Text(
+                    headerLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.3,
+                      color: accentColor,
+                    ),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
             Text(
-              'A structured 50-word power sector intelligence brief is being generated for this update. Read the full live dispatch directly via the publisher button above.',
+              bodyMessage,
               style: baseStyle.copyWith(
                 fontSize: 13,
                 height: 1.45,
@@ -159,6 +175,35 @@ class FormattedSummaryView extends StatelessWidget {
               ),
               textAlign: TextAlign.justify,
             ),
+            if (!isGeneratingSummary && summaryAttempted && (onRetrySummary != null || onReadMore != null)) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (onRetrySummary != null)
+                    TextButton.icon(
+                      onPressed: onRetrySummary,
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: const Size(44, 36),
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 14),
+                      label: const Text('Retry Summary', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    ),
+                  if (onReadMore != null)
+                    TextButton.icon(
+                      onPressed: onReadMore,
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: const Size(44, 36),
+                      ),
+                      icon: const Icon(Icons.arrow_outward_rounded, size: 14),
+                      label: const Text('Read Full Story', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       );

@@ -51,7 +51,7 @@ void main() {
   }
 
   // Overlay a centered high-res brand emblem badge (e.g. 1000x1000)
-  final badgeSize = 1000;
+  const badgeSize = 1000;
   final resizedBadge = img.copyResize(sourceImg, width: badgeSize, height: badgeSize, interpolation: img.Interpolation.linear);
   final badgeX = (4096 - badgeSize) ~/ 2;
   final badgeY = (2304 - badgeSize) ~/ 2;

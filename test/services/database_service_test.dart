@@ -281,5 +281,23 @@ void main() {
       expect(remaining.length, 1);
       expect(remaining.first.id, 'clear-2');
     });
+
+    test('purgeNonAiSummaries preserves bookmarked articles', () async {
+      final bookmarkedLegacy = NewsArticle(
+        id: 'legacy-bm-1',
+        title: 'Legacy saved dispatch',
+        summary: '• Legacy bullet summary saved by user',
+        url: 'http://test.com/legacy-bm',
+        source: 'PowerLine',
+        publishedAt: DateTime.now(),
+        categories: ['policy'],
+        state: 'National',
+      );
+      await dbService.toggleBookmark(bookmarkedLegacy);
+      await dbService.purgeNonAiSummaries();
+
+      final bookmarks = await dbService.getBookmarkedArticles();
+      expect(bookmarks.any((a) => a.id == 'legacy-bm-1'), true);
+    });
   });
 }

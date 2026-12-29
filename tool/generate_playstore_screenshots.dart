@@ -234,8 +234,8 @@ img.Image _renderScreenshot(_ScreenshotSpec spec, img.Image? brandIcon) {
   _renderAppHeader(canvas, screenLeft, screenTop + 65, screenWidth, brandIcon);
 
   // Render Screen Content based on Spec
-  final contentTop = screenTop + 155;
-  final contentHeight = screenHeight - 240;
+  const contentTop = screenTop + 155;
+  const contentHeight = screenHeight - 240;
 
   switch (spec.screenType) {
     case _ScreenType.homeFeed:

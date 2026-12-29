@@ -42,8 +42,8 @@ void main() {
     interpolation: img.Interpolation.linear,
   );
 
-  final dstX = (1024 - 280) ~/ 2;
-  final dstY = (500 - 280) ~/ 2;
+  const dstX = (1024 - 280) ~/ 2;
+  const dstY = (500 - 280) ~/ 2;
   img.compositeImage(featureGraphic, icon280, dstX: dstX, dstY: dstY);
 
   File('builds/playstore/feature_graphic_1024x500.png').writeAsBytesSync(img.encodePng(featureGraphic));

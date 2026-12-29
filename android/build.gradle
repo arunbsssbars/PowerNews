@@ -6,8 +6,8 @@ allprojects {
 }
 
 rootProject.ext {
-    compileSdkVersion = 35
-    targetSdkVersion = 35
+    compileSdkVersion = 36
+    targetSdkVersion = 36
     minSdkVersion = 21
 }
 

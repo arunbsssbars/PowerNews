@@ -1,0 +1,139 @@
+name: Deploy to Google Play
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      track:
+        description: 'Google Play release track'
+        required: true
+        default: 'internal'
+        type: choice
+        options: [internal, alpha, beta, production]
+
+concurrency:
+  group: deploy-play-store
+  cancel-in-progress: false
+
+jobs:
+  deploy-play:
+    name: Build Signed AAB & Upload to Play
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Signing & WIF Secrets
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SA: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$KS" ] || [ -z "$KS_PASS" ] || [ -z "$WIF_PROVIDER" ] || [ -z "$GCP_SA" ]; then
+            echo "Missing required secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT"
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze lib test
+      - run: flutter test --concurrency=1
+
+      - name: Decode Upload Keystore
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          echo "$KS" | tr -d '\r\n ' | base64 -d > android/app/upload-keystore.jks
+          printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n" \
+            "$KS_PASS" "${KEY_PASS:-$KS_PASS}" "${KEY_ALIAS:-upload}" > android/key.properties
+
+      - name: Build Signed App Bundle
+        run: flutter build appbundle --release
+
+      - name: Authenticate to Google Cloud (Keyless WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Upload to Google Play (Keyless WIF)
+        env:
+          PACKAGE_NAME: com.powernews.app.power_news_app
+          AAB_PATH: build/app/outputs/bundle/release/app-release.aab
+          TRACK_NAME: ${{ inputs.track || 'internal' }}
+        run: |
+          npm install --no-save googleapis
+          node -e '
+            const fs = require("fs");
+            const { google } = require("googleapis");
+            (async () => {
+              const auth = new google.auth.GoogleAuth({
+                scopes: ["https://www.googleapis.com/auth/androidpublisher"],
+              });
+              const androidpublisher = google.androidpublisher({ version: "v3", auth });
+              const packageName = process.env.PACKAGE_NAME;
+              const track = process.env.TRACK_NAME;
+              const edit = await androidpublisher.edits.insert({ packageName });
+              const editId = edit.data.id;
+              const bundle = await androidpublisher.edits.bundles.upload({
+                packageName,
+                editId,
+                media: {
+                  mimeType: "application/octet-stream",
+                  body: fs.createReadStream(process.env.AAB_PATH),
+                },
+              });
+              const versionCode = bundle.data.versionCode;
+              const pubspec = fs.readFileSync("pubspec.yaml", "utf8");
+              const m = pubspec.match(/^version:\s*([^+\s]+)/m);
+              const releaseName = `${versionCode} (${m ? m[1] : "1.0.0"})`;
+              await androidpublisher.edits.tracks.update({
+                packageName,
+                editId,
+                track,
+                requestBody: {
+                  track,
+                  releases: [{ name: releaseName, versionCodes: [String(versionCode)], status: "completed" }],
+                },
+              });
+              await androidpublisher.edits.commit({ packageName, editId });
+              console.log("Deployed", releaseName, "to Play track:", track);
+            })().catch((err) => {
+              console.error(err?.response?.data || err);
+              process.exit(1);
+            });
+          '
+
+      - name: Cleanup Signing Files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties

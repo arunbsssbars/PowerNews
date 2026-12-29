@@ -379,7 +379,12 @@ async function fetchExaNewsArticles() {
   }
 }
 
-async function syncFeeds(currentCachedArticles = [], articleStore = null) {
+async function syncFeeds(currentCachedArticles = [], articleStore = null, options = {}) {
+  const {
+    skipGemini = false,
+    skipPrewarm = false,
+    geminiTimeoutMs = 15000,
+  } = options;
   console.log(`[${new Date().toISOString()}] Refreshing PowerNews feeds...`);
   try {
     const rawArticles = await fetchRSSArticles();
@@ -428,27 +433,29 @@ async function syncFeeds(currentCachedArticles = [], articleStore = null) {
 
 
       const unsumCount = clusteredArticles.filter(a => a.id && !aiSummaryCache[a.id]).length;
-      if (unsumCount > 0) {
-        console.log(`[Batch Summarization] Awaiting summarization for ${unsumCount} new articles to ensure persistence before function completion...`);
+      if (!skipGemini && unsumCount > 0) {
+        console.log(`[Batch Summarization] Awaiting summarization for ${unsumCount} new articles (max ${geminiTimeoutMs}ms)...`);
         try {
-          await runGeminiBatchSummarization(clusteredArticles);
+          await Promise.race([
+            runGeminiBatchSummarization(clusteredArticles),
+            new Promise((resolve) => setTimeout(resolve, geminiTimeoutMs)),
+          ]);
         } catch (sumErr) {
           console.warn('[Batch Summarization] Non-fatal batch summarization error:', sumErr.message);
         }
-      } else {
+      } else if (unsumCount === 0) {
         console.log('[Batch Summarization] All articles already summarized — skipping batch.');
       }
 
-      // Kick off topic prewarm in the background — does NOT block return
-      if (articleStore) {
+      // Kick off topic prewarm only in long-lived server mode (not short-lived Cloud Functions)
+      if (articleStore && !skipPrewarm && !process.env.K_SERVICE && !process.env.FUNCTION_TARGET) {
         setImmediate(() => prewarmTopicFeeds(articleStore));
       }
 
       return clusteredArticles;
     } else {
       console.warn(`[PowerNews] Feed sync returned 0 articles (network/DNS glitch). Preserving existing ${currentCachedArticles.length} cached articles.`);
-      // Still attempt prewarm even if base RSS was empty
-      if (articleStore) {
+      if (articleStore && !skipPrewarm && !process.env.K_SERVICE && !process.env.FUNCTION_TARGET) {
         setImmediate(() => prewarmTopicFeeds(articleStore));
       }
       return currentCachedArticles;

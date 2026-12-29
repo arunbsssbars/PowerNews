@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import '../models/news_article.dart';
@@ -16,10 +17,86 @@ class DatabaseService {
   static const String _dbName = 'powernews_offline.db';
 
   // In-memory fallback stores for Flutter Web (where sqflite is not supported)
+  static const String _webBookmarksPrefKey = 'powernews_web_bookmarks_v1';
+  static const String _webArticlesPrefKey = 'powernews_web_articles_v1';
   final Map<String, NewsArticle> _webArticles = {};
   final Set<String> _webBookmarks = {};
+  bool _webBookmarksLoaded = false;
+  bool _webArticlesLoaded = false;
   final List<String> _webRecentSearches = [];
   final Map<String, String> _webSyncMeta = {};
+
+  Future<void> _ensureWebArticlesLoaded() async {
+    if (!kIsWeb || _webArticlesLoaded) return;
+    _webArticlesLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_webArticlesPrefKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = json.decode(raw) as List<dynamic>;
+        for (final item in decoded) {
+          if (item is Map<String, dynamic>) {
+            final art = NewsArticle.fromJson(item);
+            if (art.id.isNotEmpty && !_webArticles.containsKey(art.id)) {
+              _webArticles[art.id] = art;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[DatabaseService] Error loading web articles: $e');
+    }
+  }
+
+  Future<void> _persistWebArticles() async {
+    if (!kIsWeb) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final sorted = _webArticles.values.toList()
+        ..sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
+      final capped = sorted.take(40).map((a) => a.toJson()).toList();
+      await prefs.setString(_webArticlesPrefKey, json.encode(capped));
+    } catch (e) {
+      debugPrint('[DatabaseService] Error persisting web articles: $e');
+    }
+  }
+
+  Future<void> _ensureWebBookmarksLoaded() async {
+    if (!kIsWeb || _webBookmarksLoaded) return;
+    _webBookmarksLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_webBookmarksPrefKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = json.decode(raw) as List<dynamic>;
+        for (final item in decoded) {
+          if (item is Map<String, dynamic>) {
+            final art = NewsArticle.fromJson(item);
+            if (art.id.isNotEmpty) {
+              _webBookmarks.add(art.id);
+              _webArticles[art.id] = art;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[DatabaseService] Error loading web bookmarks: $e');
+    }
+  }
+
+  Future<void> _persistWebBookmarks() async {
+    if (!kIsWeb) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = _webArticles.values
+          .where((a) => _webBookmarks.contains(a.id))
+          .map((a) => a.toJson())
+          .toList();
+      await prefs.setString(_webBookmarksPrefKey, json.encode(list));
+    } catch (e) {
+      debugPrint('[DatabaseService] Error persisting web bookmarks: $e');
+    }
+  }
 
   Future<Database> get database async {
     if (kIsWeb) {
@@ -132,10 +209,12 @@ class DatabaseService {
     if (validArticles.isEmpty) return 0;
 
     if (kIsWeb) {
+      await _ensureWebArticlesLoaded();
       for (final a in validArticles) {
         _webArticles[a.id] = a;
       }
-      debugPrint('[DatabaseService] Upserted ${validArticles.length} articles in-memory (Web)');
+      await _persistWebArticles();
+      debugPrint('[DatabaseService] Upserted ${validArticles.length} articles in Web cache');
       return validArticles.length;
     }
 
@@ -182,6 +261,7 @@ class DatabaseService {
   /// Retrieve all cached articles within retention window (30 days / 1 month), sorted by published_at DESC
   Future<List<NewsArticle>> getAllArticles({int retentionDays = 30}) async {
     if (kIsWeb) {
+      await _ensureWebArticlesLoaded();
       final list = _webArticles.values.toList();
       list.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
       return list;
@@ -220,7 +300,7 @@ class DatabaseService {
     final db = await database;
     final count = await db.delete(
       'articles',
-      where: "summary LIKE '• %' OR summary LIKE '- %' OR summary LIKE '* %'",
+      where: "is_bookmarked = 0 AND (summary LIKE '• %' OR summary LIKE '- %' OR summary LIKE '* %')",
     );
     if (count > 0) {
       debugPrint('[DatabaseService] Purged $count legacy bullet articles from SQLite');
@@ -231,7 +311,10 @@ class DatabaseService {
   /// Get only bookmarked articles
   Future<List<NewsArticle>> getBookmarkedArticles() async {
     if (kIsWeb) {
-      return _webArticles.values.where((a) => _webBookmarks.contains(a.id)).toList();
+      await _ensureWebBookmarksLoaded();
+      final list = _webArticles.values.where((a) => _webBookmarks.contains(a.id)).toList();
+      list.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
+      return list;
     }
 
     final db = await database;
@@ -246,14 +329,18 @@ class DatabaseService {
   /// Toggle bookmark status for an article
   Future<bool> toggleBookmark(NewsArticle article) async {
     if (kIsWeb) {
+      await _ensureWebBookmarksLoaded();
+      final bool added;
       if (_webBookmarks.contains(article.id)) {
         _webBookmarks.remove(article.id);
-        return false;
+        added = false;
       } else {
         _webBookmarks.add(article.id);
         _webArticles[article.id] = article;
-        return true;
+        added = true;
       }
+      await _persistWebBookmarks();
+      return added;
     }
 
     final db = await database;
@@ -298,6 +385,7 @@ class DatabaseService {
   /// Check if an article is bookmarked
   Future<bool> isBookmarked(String articleId) async {
     if (kIsWeb) {
+      await _ensureWebBookmarksLoaded();
       return _webBookmarks.contains(articleId);
     }
 
@@ -374,17 +462,22 @@ class DatabaseService {
       return before - _webArticles.length;
     }
 
-    final db = await database;
-    final cutoff = DateTime.now().subtract(Duration(days: retentionDays)).toIso8601String();
-    final deleted = await db.delete(
-      'articles',
-      where: 'published_at < ? AND is_bookmarked = 0',
-      whereArgs: [cutoff],
-    );
-    if (deleted > 0) {
-      debugPrint('[DatabaseService] Purged $deleted expired articles older than $retentionDays days');
+    try {
+      final db = await database;
+      final cutoff = DateTime.now().subtract(Duration(days: retentionDays)).toIso8601String();
+      final deleted = await db.delete(
+        'articles',
+        where: 'published_at < ? AND is_bookmarked = 0',
+        whereArgs: [cutoff],
+      );
+      if (deleted > 0) {
+        debugPrint('[DatabaseService] Purged $deleted expired articles older than $retentionDays days');
+      }
+      return deleted;
+    } catch (e) {
+      debugPrint('[DatabaseService] Error purging expired articles (non-fatal): $e');
+      return 0;
     }
-    return deleted;
   }
 
   /// Get total article count
@@ -549,6 +642,8 @@ class DatabaseService {
     if (kIsWeb) {
       _webArticles.clear();
       _webBookmarks.clear();
+      _webBookmarksLoaded = false;
+      _webArticlesLoaded = false;
       _webRecentSearches.clear();
       _webSyncMeta.clear();
       return;

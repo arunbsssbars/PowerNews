@@ -80,7 +80,7 @@ class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
       );
     }
 
-    final currentArticle = widget.articles[_currentIndex];
+    final currentArticle = provider.resolveArticle(widget.articles[_currentIndex]);
     final isBookmarked = provider.isBookmarked(currentArticle.id);
 
     return Scaffold(

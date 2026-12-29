@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:power_news/providers/news_provider.dart';
 import 'package:power_news/models/news_article.dart';
 import 'package:power_news/models/grid_persona.dart';
+import 'package:power_news/services/api_service.dart';
 import 'package:power_news/services/database_service.dart';
 
 void main() {
@@ -224,5 +225,69 @@ void main() {
       // Genuine narrative executive summary must pass
       expect(genuineAiArticle.hasAuthenticAiSummary, isTrue);
     });
+
+    test('fetchNews recovers automatically on transient cold-start failure and retryConnection avoids refresh stall', () async {
+      final api = _FlakyColdStartApiService();
+      final coldProvider = NewsProvider(apiService: api);
+      await Future.delayed(const Duration(milliseconds: 1200));
+
+      expect(coldProvider.articles.length, 1);
+      expect(coldProvider.errorMessage, isNull);
+      expect(api.getNewsCalls, greaterThanOrEqualTo(2));
+      expect(api.refreshFeedsCalls, 0);
+
+      await coldProvider.retryConnection();
+      expect(api.refreshFeedsCalls, 0);
+      expect(coldProvider.articles.length, 1);
+      expect(coldProvider.errorMessage, isNull);
+      coldProvider.dispose();
+    });
   });
+}
+
+class _FlakyColdStartApiService extends ApiService {
+  int getNewsCalls = 0;
+  int refreshFeedsCalls = 0;
+
+  @override
+  Future<bool> checkAndSelectHost() async => true;
+
+  @override
+  Future<bool> refreshFeeds() async {
+    refreshFeedsCalls++;
+    return true;
+  }
+
+  @override
+  Future<List<NewsArticle>> getNews({
+    String? category,
+    String? player,
+    String? state,
+    String? city,
+    String? discom,
+    String? search,
+    String? sort,
+    int page = 1,
+    int limit = 15,
+  }) async {
+    getNewsCalls++;
+    if (getNewsCalls == 1) {
+      throw Exception('Simulated cold-start timeout');
+    }
+    return [
+      NewsArticle(
+        id: 'cold-1',
+        title: 'NTPC commissions 300 MW solar project in Rajasthan',
+        summary:
+            'NTPC Green Energy has commissioned 300 MW of grid-connected solar generation capacity in Rajasthan to supply clean electricity.',
+        url: 'https://example.com/ntpc-300mw',
+        source: 'Mercom India',
+        publishedAt: DateTime.now().subtract(const Duration(hours: 1)),
+        categories: const ['renewables'],
+        player: 'NTPC',
+        state: 'Rajasthan',
+        isAiGenerated: true,
+      ),
+    ];
+  }
 }

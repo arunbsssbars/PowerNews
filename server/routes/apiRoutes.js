@@ -19,6 +19,7 @@ const {
   ai,
   aiSummaryCache,
   geminiCoolingDownUntil,
+  ensureInitialHydration,
   generateGeminiPowerSummary,
   runGeminiBatchSummarization,
   generateDailyDigest,
@@ -286,7 +287,11 @@ router.get('/refresh', async (req, res) => {
   isSyncInProgress = true;
   lastFeedSyncTime = Date.now();
   try {
-    const freshArticles = await syncFeeds(articleStore.getArticles(), articleStore);
+    await ensureInitialHydration();
+    const freshArticles = await syncFeeds(articleStore.getArticles(), articleStore, {
+      skipPrewarm: true,
+      geminiTimeoutMs: 12000,
+    });
     articleStore.setArticles(freshArticles);
     res.json({ success: true, count: freshArticles.length });
   } catch (err) {
@@ -302,23 +307,27 @@ router.get('/refresh', async (req, res) => {
 // ----------------------------------------------------------------------------
 router.get('/news', async (req, res) => {
   const { category, state, city, discom, player, search, source, sort, page = 1, limit = DEFAULT_PAGE_SIZE } = req.query;
+
+  // Ensure Firestore cached summaries/articles are hydrated before serving on cold start
+  await ensureInitialHydration();
   let activePool = getActiveArticles();
 
-  // If page == 1 and feed is stale (> 2 hours old or server cold boot),
-  // synchronize feeds directly (now ultra-fast ~1.8s) so the client receives fresh breaking news immediately
-  if (parseInt(page, 10) === 1 && (!lastFeedSyncTime || (Date.now() - lastFeedSyncTime > 15 * 60 * 1000))) {
-    const newestTime = activePool.length > 0 ? new Date(activePool[0].publishedAt).getTime() : 0;
-    const hoursSinceNewest = (Date.now() - newestTime) / (1000 * 60 * 60);
-    if (hoursSinceNewest >= 2 || !lastFeedSyncTime || activePool.length === 0) {
-      lastFeedSyncTime = Date.now();
-      try {
-        console.log(`[AutoRefresh] 🔄 Stale feed detected (${hoursSinceNewest.toFixed(1)}h old). Synchronizing breaking news feeds in real-time...`);
-        const fresh = await syncFeeds(articleStore.getArticles(), articleStore);
-        articleStore.setArticles(fresh);
-        activePool = getActiveArticles();
-      } catch (e) {
-        console.warn('[AutoRefresh] Real-time sync failed, serving cached pool:', e.message);
-      }
+  // Only block on fast RSS-only sync if the store is completely empty (avoid slow cold-start timeouts)
+  if (parseInt(page, 10) === 1 && activePool.length === 0 && !isSyncInProgress) {
+    isSyncInProgress = true;
+    lastFeedSyncTime = Date.now();
+    try {
+      console.log('[AutoRefresh] Empty feed after hydration. Running fast RSS-only sync...');
+      const fresh = await Promise.race([
+        syncFeeds(articleStore.getArticles(), articleStore, { skipGemini: true, skipPrewarm: true }),
+        new Promise((resolve) => setTimeout(() => resolve(articleStore.getArticles()), 7000)),
+      ]);
+      articleStore.setArticles(fresh);
+      activePool = getActiveArticles();
+    } catch (e) {
+      console.warn('[AutoRefresh] Fast sync failed, serving cached pool:', e.message);
+    } finally {
+      isSyncInProgress = false;
     }
   }
 

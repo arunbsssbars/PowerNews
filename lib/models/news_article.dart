@@ -85,6 +85,18 @@ class NewsArticle {
     );
   }
 
+  static bool isSummaryPlaceholder(String summary, {String? title}) {
+    final cleanSummary = cleanHtmlAndEntities(summary);
+    final normSummary = cleanSummary.trim().toLowerCase();
+    final normTitle = cleanHtmlAndEntities(title ?? '').trim().toLowerCase();
+    return normSummary.isEmpty ||
+        (normTitle.isNotEmpty &&
+            (normSummary == normTitle ||
+                (normSummary.startsWith(normTitle) && (normSummary.length - normTitle.length < 50)) ||
+                normTitle.startsWith(normSummary))) ||
+        cleanSummary.length < 45;
+  }
+
   bool get hasAuthenticAiSummary {
     if (!isAiGenerated) return false;
     final s = summary.trim();

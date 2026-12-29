@@ -72,9 +72,16 @@ class ExecutiveCardView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final catColor = _getCategoryColor(article.primaryCategory);
     final provider = context.watch<NewsProvider>();
-    final isBookmarked = provider.isBookmarked(article.id);
+    final resolvedArticle = provider.resolveArticle(article);
+    final catColor = _getCategoryColor(resolvedArticle.primaryCategory);
+    final isBookmarked = provider.isBookmarked(resolvedArticle.id);
+
+    if (provider.shouldTriggerAiSummary(resolvedArticle)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        provider.ensureArticleAiSummary(resolvedArticle);
+      });
+    }
 
     final cardBg = isDark ? const Color(0xFF111827) : Colors.white;
     final metaColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
@@ -123,21 +130,24 @@ class ExecutiveCardView extends StatelessWidget {
                   // Strict Executive Brief with full width, justified alignment, and fitted height (no clip)
                   Expanded(
                     child: FormattedSummaryView(
-                      summary: article.summary,
+                      summary: resolvedArticle.summary,
                       isDark: isDark,
-                      title: article.title,
-                      player: article.player,
-                      city: article.city,
-                      state: article.state,
+                      title: resolvedArticle.title,
+                      player: resolvedArticle.player,
+                      city: resolvedArticle.city,
+                      state: resolvedArticle.state,
                       fontSize: 16.0,
                       lineHeight: 1.50,
                       isScrollable: false,
+                      isGeneratingSummary: provider.isSummarizingArticle(resolvedArticle.id),
+                      summaryAttempted: provider.hasAttemptedSummary(resolvedArticle.id),
+                      onRetrySummary: () => provider.ensureArticleAiSummary(resolvedArticle, forceRetry: true),
                       onReadMore: () {
                         HapticFeedback.lightImpact();
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => ReaderScreen(article: article),
+                            builder: (_) => ReaderScreen(article: resolvedArticle),
                           ),
                         );
                       },
@@ -453,102 +463,66 @@ class ExecutiveCardView extends StatelessWidget {
   }
 
   Widget _buildMinimalMetaRow(Color catColor, Color metaColor, bool isDark) {
-    final elements = <Widget>[];
+    final metaParts = <String>[
+      if (article.player != null &&
+          article.player!.isNotEmpty &&
+          article.player != 'Power Sector Stakeholder')
+        article.player!,
+      if (article.discom != null && article.discom!.isNotEmpty)
+        article.discom!
+      else if (article.state != 'National / Pan-India')
+        article.state,
+      _formatRelativeTime(article.publishedAt),
+    ];
 
-    // 1. Category Tag
-    elements.add(
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
-        decoration: BoxDecoration(
-          color: catColor.withValues(alpha: isDark ? 0.22 : 0.12),
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: catColor.withValues(alpha: 0.35), width: 0.8),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(article.getCategoryIcon(), size: 11, color: catColor),
-            const SizedBox(width: 4),
-            Text(
-              article.primaryCategory.toUpperCase(),
-              style: TextStyle(
-                color: catColor,
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    // 2. Key Player (if known)
-    if (article.player != null &&
-        article.player!.isNotEmpty &&
-        article.player != 'Power Sector Stakeholder') {
-      elements.add(_buildDot(metaColor));
-      elements.add(
+    return Row(
+      children: [
+        // 1. Category Tag
         Flexible(
-          child: Text(
-            article.player!,
-            style: TextStyle(
-              color: isDark ? AppTheme.darkTextSecondary : AppTheme.lightTextSecondary,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: catColor.withValues(alpha: isDark ? 0.22 : 0.12),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: catColor.withValues(alpha: 0.35), width: 0.8),
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(article.getCategoryIcon(), size: 11, color: catColor),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    article.primaryCategory.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: catColor,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      );
-    }
-
-    // 3. State or DISCOM (if known)
-    final geo = article.discom ?? (article.state != 'National / Pan-India' ? article.state : null);
-    if (geo != null && geo.isNotEmpty) {
-      elements.add(_buildDot(metaColor));
-      elements.add(
-        Flexible(
+        const SizedBox(width: 6),
+        // 2. Unified AQIL metadata string (Player • State/DISCOM • Time)
+        Expanded(
           child: Text(
-            geo,
+            metaParts.join(' • '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: metaColor,
               fontSize: 11,
               fontWeight: FontWeight.w600,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
-      );
-    }
-
-    // 4. Relative Time
-    elements.add(_buildDot(metaColor));
-    elements.add(
-      Text(
-        _formatRelativeTime(article.publishedAt),
-        style: TextStyle(
-          color: metaColor,
-          fontSize: 11,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
-
-    return Row(
-      children: elements,
-    );
-  }
-
-  Widget _buildDot(Color color) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 5),
-      child: Text(
-        '•',
-        style: TextStyle(color: color.withValues(alpha: 0.55), fontSize: 11),
-      ),
+      ],
     );
   }
 }
